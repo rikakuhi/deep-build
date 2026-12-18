@@ -40,6 +40,18 @@ export EP_JIT_CACHE_DIR="/tmp/deep_ep_jit:${CACHE_DIR}/ep_jit"
 export TILELANG_CACHE_DIR="${CACHE_DIR}/tilelang"
 ```
 
+### Optional DeepEP CLOS endpoint selection
+
+On a CTP-capable layer-1 CLOS fabric, an IP lookup for an unrelated Ethernet
+endpoint can cause `HcommEndpointGetDescs` to fail during buffer initialization.
+With a wheel containing `deepep_direct_clos_eid.patch`, set
+`EP_USE_DIRECT_CLOS_EID=1` on every rank before constructing buffers to use the
+local topology EID directly. This option is off by default. Groups spanning
+multiple scale-up domains still enumerate endpoints.
+
+This backports [DeepEP-Ascend #39](https://github.com/deepseek-ai/DeepEP-Ascend/pull/39)
+to the pinned source revision.
+
 ## Build Locally
 
 No NPU device is required. Inside an AArch64 CANN base container:
