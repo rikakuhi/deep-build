@@ -40,17 +40,16 @@ export EP_JIT_CACHE_DIR="/tmp/deep_ep_jit:${CACHE_DIR}/ep_jit"
 export TILELANG_CACHE_DIR="${CACHE_DIR}/tilelang"
 ```
 
-### Optional DeepEP CLOS endpoint selection
+### DeepEP CLOS endpoint selection
 
-On a CTP-capable layer-1 CLOS fabric, an IP lookup for an unrelated Ethernet
-endpoint can cause `HcommEndpointGetDescs` to fail during buffer initialization.
-With a wheel containing `deepep_direct_clos_eid.patch`, set
-`EP_USE_DIRECT_CLOS_EID=1` on every rank before constructing buffers to use the
-local topology EID directly. This option is off by default. Groups spanning
-multiple scale-up domains still enumerate endpoints.
+For a group within one scale-up domain, DeepEP uses the layer-1 CLOS EID
+directly when every rank reports exactly one address. This avoids IP lookups
+for unrelated Ethernet endpoints during buffer initialization. No environment
+variable or network reconfiguration is required.
 
-This backports [DeepEP-Ascend #39](https://github.com/deepseek-ai/DeepEP-Ascend/pull/39)
-to the pinned source revision.
+Groups spanning domains or reporting multiple addresses on any rank retain
+HCOMM endpoint enumeration. A stale device mapping or invalid direct EID
+fails initialization. Use the same patched wheel on every rank.
 
 ## Build Locally
 
