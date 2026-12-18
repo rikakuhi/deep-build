@@ -36,7 +36,7 @@ int main() {
         throw 19;  // HcommEndpointGetDescs failed on an unrelated transport.
     };
 
-    const auto desc = select_scaleup_endpoint(eid, 5, 1, true, fail);
+    const auto desc = select_scaleup_endpoint(eid, 5, 1, fail);
     assert(calls == 0);
     assert(desc.protocol == COMM_PROTOCOL_UBC_CTP);
     assert(desc.loc.locType == ENDPOINT_LOC_TYPE_DEVICE and desc.loc.device.devPhyId == 5);
@@ -50,17 +50,21 @@ int main() {
     assert(desc.loc.device.serverIdx == defaults.loc.device.serverIdx);
     assert(desc.loc.device.superPodIdx == defaults.loc.device.superPodIdx);
 
-    // Ambiguous single-domain and unambiguous multi-domain groups still enumerate.
-    for (int domains: {1, 2}) {
-        const bool single_address_per_rank = domains == 2;
-        try {
-            select_scaleup_endpoint(eid, 5, domains, single_address_per_rank, fail);
-            assert(false);
-        } catch (int error) {
-            assert(error == 19);
-        }
+    // A rank on a multi-plane fabric still passes only its selected EID.
+    auto other_plane = eid;
+    other_plane.front() = 2;
+    const auto selected_plane = select_scaleup_endpoint(other_plane, 5, 1, fail);
+    assert(std::memcmp(selected_plane.commAddr.eid, other_plane.data(), other_plane.size()) == 0);
+    assert(calls == 0);
+
+    // Cross-domain groups still propagate enumeration failures.
+    try {
+        select_scaleup_endpoint(eid, 5, 2, fail);
+        assert(false);
+    } catch (int error) {
+        assert(error == 19);
     }
-    assert(calls == 2);
+    assert(calls == 1);
 
     // Non-direct selection matches both protocol and EID.
     auto other_protocol = desc;
@@ -70,14 +74,12 @@ int main() {
     const auto enumerate = [&]() {
         return std::vector<EndpointDesc>{desc, other_protocol, other_eid};
     };
-    for (int domains: {1, 2}) {
-        const auto selected = select_scaleup_endpoint(eid, 5, domains, false, enumerate);
-        assert(selected.protocol == desc.protocol and selected.commAddr.eid[0] == 0);
-    }
+    const auto selected = select_scaleup_endpoint(eid, 5, 2, enumerate);
+    assert(selected.protocol == desc.protocol and selected.commAddr.eid[0] == 0);
 
     const auto reject = [&](const std::string& address, int device) {
         try {
-            select_scaleup_endpoint(address, device, 1, true, fail);
+            select_scaleup_endpoint(address, device, 1, fail);
             assert(false);
         } catch (const EPException&) {
         }
@@ -85,5 +87,5 @@ int main() {
     reject(eid, 0);
     reject(eid.substr(1), 5);
     reject(std::string(16, '\0'), 5);
-    assert(calls == 2);
+    assert(calls == 1);
 }

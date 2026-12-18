@@ -1,29 +1,22 @@
 diff --git a/csrc/comm/topology.cpp b/csrc/comm/topology.cpp
 --- a/csrc/comm/topology.cpp
 +++ b/csrc/comm/topology.cpp
-@@ -1,3 +1,4 @@
-+#include <algorithm>
- #include <cstdio>
- #include <cstring>
- #include <map>
-@@ -28,6 +29,8 @@
+@@ -28,6 +28,7 @@
 
  struct LocalTopology {
      std::string instance, plane, eid;
 +    int physical_device_id = -1;
-+    bool single_address = false;
  };
 
  struct TopologyReport {
-@@ -36,6 +39,7 @@
-     char plane[1024];
-     // Truncated to 255 bytes.
-     char error[256];
-+    bool single_address;
- };
+@@ -87,15 +88,18 @@
+     TORCH_CHECK(static_cast<bool>(local_rank_info), "cannot identify physical device ", physical_device_id);
 
- using WeakGroup = c10::weak_intrusive_ptr<c10d::ProcessGroup>;
-@@ -92,10 +96,12 @@
+     for (const auto layer_info: local_rank_info["level_list"]) {
+-        // Layer 1 carries one address per rank, unlike mesh.
++        // Keep DeepEP's first-address selection on multi-plane fabrics.
++        // infer_scaleup_ranks checks that the selected planes agree within each domain.
+         if (py::int_(layer_info["net_layer"]).cast<int>() != 1)
              continue;
          TORCH_CHECK(layer_info["net_type"].cast<std::string>() == "CLOS",
                      "automatic scale-up discovery requires a CLOS layer 1");
@@ -34,39 +27,27 @@ diff --git a/csrc/comm/topology.cpp b/csrc/comm/topology.cpp
          LocalTopology local_topology{layer_info["net_instance_id"].cast<std::string>(),
                                       addr_info["plane_id"].cast<std::string>(),
 -                                     addr_info["addr"].cast<std::string>()};
-+                                     addr_info["addr"].cast<std::string>(), physical_device_id, addresses.size() == 1};
++                                     addr_info["addr"].cast<std::string>(), physical_device_id};
          TORCH_CHECK(not local_topology.instance.empty() and local_topology.instance.size() < sizeof(TopologyReport{}.instance) and
                      not local_topology.plane.empty() and local_topology.plane.size() < sizeof(TopologyReport{}.plane),
                      "invalid scale-up instance or plane ID in topology report");
-@@ -137,6 +143,7 @@
-     TopologyReport report{};
-     try {
-         local = read_local_topology();
-+        report.single_address = local.single_address;
-         std::memcpy(report.instance, local.instance.c_str(), local.instance.size() + 1);
-         std::memcpy(report.plane, local.plane.c_str(), local.plane.size() + 1);
-     } catch (const std::exception& error) {
-@@ -149,7 +156,10 @@
+@@ -149,7 +153,7 @@
              errors += "rank " + std::to_string(rank) + ": " + peers[rank].error + "; ";
      TORCH_CHECK(errors.empty(), "scale-up topology discovery failed: ", errors);
      const auto num_scaleup_ranks = infer_scaleup_ranks(peers);
 -    return cache_topology(group, {num_scaleup_ranks, local.eid});
-+    // Decide collectively so that one ambiguous address list keeps the whole group on enumeration.
-+    const bool single_address_per_rank = std::all_of(peers.begin(), peers.end(),
-+                                                     [](const auto& peer) { return peer.single_address; });
-+    return cache_topology(group, {num_scaleup_ranks, local.eid, local.physical_device_id, single_address_per_rank});
++    return cache_topology(group, {num_scaleup_ranks, local.eid, local.physical_device_id});
  }
 
  std::tuple<int, int> get_physical_domain_size(const ProcessGroup& group) {
 diff --git a/csrc/comm/topology.hpp b/csrc/comm/topology.hpp
 --- a/csrc/comm/topology.hpp
 +++ b/csrc/comm/topology.hpp
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,7 @@
  struct Topology {
      int num_scaleup_ranks;
      std::string scaleup_eid;
 +    int physical_device_id = -1;
-+    bool single_address_per_rank = false;
  };
 
  // Collective on the first call for `group` and cached locally for subsequent calls.
@@ -90,7 +71,7 @@ diff --git a/csrc/kernels/comm/hcomm.hpp b/csrc/kernels/comm/hcomm.hpp
              const auto peer_entries = comm::all_gather_fixed(group, local, num_cpu_timeout_secs);
              if (num_scaleup_ranks > 1) {
                  acquire_scaleup_mem_channels(peer_entries, num_cpu_timeout_secs);
-@@ -247,36 +248,31 @@
+@@ -247,36 +248,30 @@
      // Every scale-up peer shares one local endpoint, so the whole block needs a single port. The
      // endpoints themselves stay one per channel: a shared endpoint would share one Jetty, which
      // the concurrent AIVs cannot use.
@@ -109,8 +90,7 @@ diff --git a/csrc/kernels/comm/hcomm.hpp b/csrc/kernels/comm/hcomm.hpp
 -        EP_HOST_ASSERT(desc.has_value() and "the device reports no UBC_CTP endpoint");
 +        EP_HOST_ASSERT(not topology.scaleup_eid.empty() and "scale-up topology has no endpoint");
 +        const auto desc = comm::select_scaleup_endpoint(
-+            from_hex(topology.scaleup_eid), topology.physical_device_id, num_scaleout_ranks,
-+            topology.single_address_per_rank, enumerate_local_endpoints);
++            from_hex(topology.scaleup_eid), topology.physical_device_id, num_scaleout_ranks, enumerate_local_endpoints);
          EP_HOST_ASSERT(math::max(num_scaleup_jetties, num_scaleup_ranks - 1) <= kNumMaxScaleupRanks);
 
          const auto mem = registration();
@@ -156,9 +136,9 @@ new file mode 100644
 +
 +template <typename Enumerate>
 +EndpointDesc select_scaleup_endpoint(std::string_view eid, int topology_device, int num_scaleout_ranks,
-+                                     bool single_address_per_rank, Enumerate enumerate) {
++                                     Enumerate enumerate) {
 +    EP_HOST_ASSERT(eid.size() == sizeof(CommAddr{}.eid) and "the scale-up endpoint id is malformed");
-+    if (num_scaleout_ranks != 1 or not single_address_per_rank) {
++    if (num_scaleout_ranks != 1) {
 +        std::optional<EndpointDesc> match;
 +        for (const auto& candidate: enumerate())
 +            if (candidate.protocol == COMM_PROTOCOL_UBC_CTP and
@@ -169,7 +149,7 @@ new file mode 100644
 +    }
 +
 +    // Enumerating every endpoint can fail during IP resolution for an unrelated
-+    // transport. Single-domain CLOS groups already have the local layer-1 EID.
++    // transport. Topology discovery already selected and checked the layer-1 plane.
 +    EP_HOST_ASSERT(eid.find_first_not_of('\0') != std::string_view::npos and "invalid all-zero CLOS EID");
 +    int32_t device = -1, physical_device = -1;
 +    ACL_CHECK(aclrtGetDevice(&device));

@@ -42,14 +42,15 @@ export TILELANG_CACHE_DIR="${CACHE_DIR}/tilelang"
 
 ### DeepEP CLOS endpoint selection
 
-For a group within one scale-up domain, DeepEP uses the layer-1 CLOS EID
-directly when every rank reports exactly one address. This avoids IP lookups
-for unrelated Ethernet endpoints during buffer initialization. No environment
-variable or network reconfiguration is required.
+Within one scale-up domain, DeepEP uses each rank's first layer-1 CLOS EID
+directly, even when ranks report different numbers of addresses. The existing
+topology check requires all selected addresses to belong to the same plane.
+This avoids IP lookups for unrelated Ethernet endpoints during buffer
+initialization without changing the plane selection or requiring a new setting.
 
-Groups spanning domains or reporting multiple addresses on any rank retain
-HCOMM endpoint enumeration. A stale device mapping or invalid direct EID
-fails initialization. Use the same patched wheel on every rank.
+Groups spanning multiple domains retain HCOMM endpoint enumeration.
+Mismatched planes within a domain, a stale device mapping or an invalid
+direct EID fail initialization. Use the same patched wheel on every rank.
 
 ## Build Locally
 
